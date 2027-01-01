@@ -77,11 +77,39 @@ class GestureEngine:
         self._counts: dict[tuple[int, int], int] = {}
         # InitialPress notches already emitted before a cumulative report.
         self._previewed_notches: dict[tuple[int, int], int] = {}
+        self._rotary_numbers: dict[tuple[int, int], int] = {}
         self._press_started: dict[tuple[int, int], float] = {}
         # Best-effort Switch.CurrentPosition state. Attribute reports may be
         # coalesced by matterjs-server, so this is only a stuck-state safety
         # signal; actions are always derived from ordered node_event messages.
         self._positions: dict[tuple[int, int], int] = {}
+
+    def accept_rotation(
+        self, wheel: BilresaWheel, decoded: dict, number: object
+    ) -> bool:
+        """Filter before raw hints and actions. Never debounce a real reversal."""
+        if decoded["role"] not in (ROLE_SCROLL_UP, ROLE_SCROLL_DOWN):
+            return True
+        if type(number) is not int or not 0 <= number < 2**64:
+            return True
+        # Matter Core 7.14.2.1: numbers increase across a node's endpoints.
+        # Compare both directions of this channel only. A different selector
+        # position must not invalidate this channel's cumulative accounting.
+        key = (wheel.node_id, decoded["endpoint_id"])
+        if number <= self._rotary_numbers.get(key, -1):
+            return False
+        self._rotary_numbers[key] = number
+        for ep, switch in wheel.endpoints.items():
+            if switch.channel != decoded["channel"]:
+                continue
+            if self._rotary_numbers.get((wheel.node_id, ep), -1) > number:
+                # An old completion overtaken by the opposite direction still
+                # closes its own sequence, never a newer one on that endpoint.
+                if decoded["event_type"] == _COMPLETE:
+                    self._counts.pop(key, None)
+                    self._previewed_notches.pop(key, None)
+                return False
+        return True
 
     def process(self, wheel: BilresaWheel, decoded: dict) -> WheelAction | None:
         """Feed one decoded raw event; return a clean action or None."""
@@ -236,9 +264,18 @@ class GestureEngine:
         if position == 0:
             self._press_started.pop(key, None)
 
-    def reset(self) -> None:
-        """Drop all gesture state (e.g. on reconnect)."""
-        self._counts.clear()
-        self._previewed_notches.clear()
-        self._positions.clear()
-        self._press_started.clear()
+    def reset(self, node_id: int | None = None) -> None:
+        """Forget a removed node without disturbing another wheel's gesture."""
+        for state in (
+            self._counts,
+            self._previewed_notches,
+            self._positions,
+            self._press_started,
+            self._rotary_numbers,
+        ):
+            if node_id is None:
+                state.clear()
+            else:
+                for key in list(state):
+                    if key[0] == node_id:
+                        del state[key]

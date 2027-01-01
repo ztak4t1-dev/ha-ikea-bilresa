@@ -1,5 +1,13 @@
 # IKEA BILRESA pro Home Assistant
 
+> **Experimentální oprava kolečka · 0.6.1+wheel.1**
+> Tato větev projektu [Vituhlos/ha-ikea-bilresa](https://github.com/Vituhlos/ha-ikea-bilresa)
+> zachovává původní doménu integrace i nastavení. Ověřuje změny pořadí
+> událostí při otáčení a řízení jasu společného světla. Před změnou zdroje
+> zálohujte Home Assistant. Instalujte vždy jen jednu kopii. Ověření na
+> fyzickém ovladači zatím chybí. Odznak vydání a původní pokyny níže
+> odkazují na původní projekt.
+
 > **Předávání vývoje:** aktuální stav implementace, úroveň ověření a prioritní
 > backlog jsou v [PROJECT_STATUS.md](PROJECT_STATUS.md). Společný postup vývoje
 > je v [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).

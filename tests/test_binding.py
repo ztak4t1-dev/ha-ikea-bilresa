@@ -705,11 +705,11 @@ def test_recovery_resynchronizes_from_real_target_state(monkeypatch) -> None:
     unavailable = SimpleNamespace(state="unavailable", attributes={})
     recovered = SimpleNamespace(state="on", attributes={"brightness": 51})
     binding.hass.states.get.side_effect = [unavailable, recovered]
-    binding._tracked = 220
+    binding._output.tracked = 220
 
     assert binding._available_state("light.test") is None
     assert binding._available_state("light.test") is recovered
-    assert binding._tracked is None
+    assert binding._output.tracked is None
 
 
 def test_button_action_skips_unavailable_target_and_recovers(monkeypatch) -> None:
@@ -899,8 +899,8 @@ async def test_service_dispatch_reports_acceptance_for_exact_action(
 
 def test_external_state_change_invalidates_tracked_target(monkeypatch) -> None:
     binding, _interval_unsub, _watchdog_unsub = _binding(monkeypatch)
-    binding._tracked = 220
-    binding._command_authoritative_until = 1.0
+    binding._output.tracked = 220
+    binding._output.authoritative_until = 1.0
     monkeypatch.setattr(
         "custom_components.ikea_bilresa.binding.time.monotonic", lambda: 2.0
     )
@@ -910,13 +910,13 @@ def test_external_state_change_invalidates_tracked_target(monkeypatch) -> None:
 
     binding._handle_target_state_change(event)
 
-    assert binding._tracked is None
+    assert binding._output.tracked is None
 
 
 def test_own_transition_echo_does_not_rebase_tracking(monkeypatch) -> None:
     binding, _interval_unsub, _watchdog_unsub = _binding(monkeypatch)
-    binding._tracked = 220
-    binding._command_authoritative_until = 3.0
+    binding._output.tracked = 220
+    binding._output.authoritative_until = 3.0
     monkeypatch.setattr(
         "custom_components.ikea_bilresa.binding.time.monotonic", lambda: 2.0
     )
@@ -926,7 +926,7 @@ def test_own_transition_echo_does_not_rebase_tracking(monkeypatch) -> None:
 
     binding._handle_target_state_change(event)
 
-    assert binding._tracked == 220
+    assert binding._output.tracked == 220
 
 
 def test_delayed_zero_transition_echo_does_not_drop_active_gesture_steps(
@@ -967,8 +967,8 @@ def test_scroll_tracking_survives_overlapping_direction_boundaries(monkeypatch) 
     monkeypatch.setattr(
         "custom_components.ikea_bilresa.binding.time.monotonic", lambda: now[0]
     )
-    binding._tracked = 180
-    binding._command_authoritative_until = 0.25
+    binding._output.tracked = 180
+    binding._output.authoritative_until = 0.25
 
     binding._handle_raw_input("scroll_up", "initial_press", 1)
     now[0] = 0.4
@@ -982,7 +982,7 @@ def test_scroll_tracking_survives_overlapping_direction_boundaries(monkeypatch) 
         )
     )
 
-    assert binding._tracked == 180
+    assert binding._output.tracked == 180
 
     now[0] = 0.8
     binding._handle_raw_input("scroll_down", "multi_press_complete", 2)
@@ -996,7 +996,7 @@ def test_scroll_tracking_survives_overlapping_direction_boundaries(monkeypatch) 
 
     # A completion ends one Matter gesture, not necessarily the physical
     # rotation, so the grace window still owns the calculated target.
-    assert binding._tracked == 180
+    assert binding._output.tracked == 180
 
     now[0] = 2.0
     binding._handle_target_state_change(
@@ -1007,7 +1007,7 @@ def test_scroll_tracking_survives_overlapping_direction_boundaries(monkeypatch) 
         )
     )
 
-    assert binding._tracked is None
+    assert binding._output.tracked is None
 
 
 def _smoothing_binding(monkeypatch, **overrides):
@@ -1232,13 +1232,13 @@ def test_quantized_echo_of_our_own_value_is_recognized(monkeypatch) -> None:
     )
     binding._handle_raw_input(ROLE_SCROLL_DOWN, "initial_press", 2)
     binding._rotate_brightness(1, up=False)
-    dispatched = binding._tracked
+    dispatched = binding._output.tracked
 
     now[0] = 0.4
     quantized = SimpleNamespace(state="on", attributes={"brightness": 147})
     binding._handle_target_state_change(SimpleNamespace(data={"new_state": quantized}))
 
-    assert binding._tracked == dispatched
+    assert binding._output.tracked == dispatched
 
 
 def test_third_party_change_during_a_scroll_rebases_immediately(monkeypatch) -> None:
@@ -1260,7 +1260,7 @@ def test_third_party_change_during_a_scroll_rebases_immediately(monkeypatch) -> 
     external = SimpleNamespace(state="on", attributes={"brightness": 12})
     binding._handle_target_state_change(SimpleNamespace(data={"new_state": external}))
 
-    assert binding._tracked is None
+    assert binding._output.tracked is None
 
 
 def test_missing_scroll_completion_expires_target_authority(monkeypatch) -> None:
@@ -1269,8 +1269,8 @@ def test_missing_scroll_completion_expires_target_authority(monkeypatch) -> None
     monkeypatch.setattr(
         "custom_components.ikea_bilresa.binding.time.monotonic", lambda: now[0]
     )
-    binding._tracked = 180
-    binding._command_authoritative_until = 0.25
+    binding._output.tracked = 180
+    binding._output.authoritative_until = 0.25
     binding._handle_raw_input("scroll_up", "initial_press", 1)
 
     now[0] = 2.1
@@ -1282,14 +1282,14 @@ def test_missing_scroll_completion_expires_target_authority(monkeypatch) -> None
         )
     )
 
-    assert binding._tracked is None
+    assert binding._output.tracked is None
     assert binding._active_scrolls == {}
 
 
 def test_unavailable_state_event_stops_ramp_and_clears_tracking(monkeypatch) -> None:
     binding, interval_unsub, _watchdog_unsub = _binding(monkeypatch)
     binding._start_ramp()
-    binding._tracked = 120
+    binding._output.tracked = 120
     event = SimpleNamespace(
         data={"new_state": SimpleNamespace(state="unavailable", attributes={})}
     )
@@ -1297,7 +1297,7 @@ def test_unavailable_state_event_stops_ramp_and_clears_tracking(monkeypatch) -> 
     binding._handle_target_state_change(event)
 
     interval_unsub.assert_called_once()
-    assert binding._tracked is None
+    assert binding._output.tracked is None
 
 
 def test_a_burst_of_targets_reaches_the_device_as_one_command(monkeypatch) -> None:
@@ -1387,7 +1387,7 @@ def test_a_queued_command_is_dropped_when_the_target_goes_away(monkeypatch) -> N
     )
 
     cancel.assert_called_once()
-    assert binding._pending_command is None
+    assert binding._output.pending is None
 
 
 # -- step curve ------------------------------------------------------------

@@ -1,5 +1,13 @@
 # IKEA BILRESA for Home Assistant
 
+> **Experimental wheel fix · 0.6.1+wheel.1**
+> This fork of [Vituhlos/ha-ikea-bilresa](https://github.com/Vituhlos/ha-ikea-bilresa)
+> keeps the original integration domain and settings. It tests changes to
+> rotary event ordering and shared light brightness. Back up Home Assistant
+> before switching sources. Install only one copy at a time. Physical wheel
+> validation is pending. The release badge and original instructions below
+> refer to the upstream project.
+
 **English** · [Čeština](README.cs.md)
 
 [![hacs](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)

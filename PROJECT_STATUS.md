@@ -1,5 +1,83 @@
 # Project status and agent handoff
 
+## Local wheel dimming backport on v0.6.1 (2027-01-01)
+
+**Implemented, Static (exceptions below), Unit (local, Windows stand-ins).
+Hardware validation pending.** Base `514811a`. The fork identifies this
+experimental build in `manifest.json`, `hacs.json` and both READMEs as
+`0.6.1+wheel.1`. No domain or config entry version changes. The release
+snapshot below is historical.
+
+- `engine.py` and `coordinator.py` reject late or duplicate numbered rotary
+  events before the private hints and public actions. Matter Core
+  [§7.14.2.1](https://csa-iot.org/wp-content/uploads/2022/11/22-27349-001_Matter-1.0-Core-Specification.pdf#page=374)
+  gives a node-wide increasing number. Only compare the two directions of
+  the same channel. Keep endpoint credits separate and retain the number
+  across a source reconnect. Removal or a new endpoint map resets that node.
+  Missing or invalid numbers use the original decoding. A newer completion
+  can carry real uncredited steps. Never guess direction from elapsed time.
+- `binding.py` shares desired brightness, output timing and service completion
+  only among wheel brightness bindings for one entity in one coordinator.
+  The first command leads. A newer absolute value supersedes an overdue
+  timer. Wait for the HA service in a background task and allow short fades
+  up to 200 ms before the next write. A slow service can take longer.
+  The original single-step and batch transition formulas remain in place.
+  A same-light toggle cancels pending levels and follows an in-flight write.
+  The opt-in trace distinguishes `brightness_dispatch` from calculated steps.
+- HA groups identified by an `entity_id` member list can report levels outside
+  the commanded path. Keep the target during scroll authority and pending
+  output unless a user context overrides it. An untagged external change
+  during this interval can be masked. Idle resync and unavailable handling
+  still apply. HA service completion cannot establish physical convergence.
+- `tests/test_wheel_dimming.py` injects synthetic events via both Matter
+  adapters, captures public HA events and records actual service arguments
+  in the HA test instance. Existing assertions in `tests/test_binding.py`,
+  `tests/test_trace.py` and the fake in `tests/test_coordinator.py` follow
+  the new output object. `CHANGELOG.md` records the user-visible change.
+
+Commands from the checkout with Python 3.14.5 and the documented Windows
+stand-ins in the ignored virtual environment only. Installed with
+`uv pip install --system-certs --python .venv\Scripts\python.exe -r requirements-test.txt 'habluetooth<10' ruff mypy`.
+This uses the upstream test plugin's compatible habluetooth 9.0.0.
+
+```powershell
+$env:Path = (Resolve-Path .venv\Scripts).Path + ";" + $env:Path
+foreach ($file in @("strings.json","translations/en.json","translations/cs.json")) { python -m json.tool "custom_components/ikea_bilresa/$file" > $null }
+python -m compileall -q custom_components tests
+ruff format --check custom_components tests
+ruff check custom_components tests
+node --check custom_components/ikea_bilresa/frontend/ikea_bilresa_panel.js
+node --test tests/panel_frontend.test.mjs tests/iconset_frontend.test.mjs
+python tools/panel_preview/build.py
+python -m pytest -q -p no:cacheprovider -p bilresa_windows_local --tb=short --cov=custom_components/ikea_bilresa --cov-report=term-missing --cov-report=xml
+mypy --no-site-packages custom_components/ikea_bilresa
+mypy --follow-imports=silent custom_components/ikea_bilresa/binding.py custom_components/ikea_bilresa/coordinator.py custom_components/ikea_bilresa/engine.py
+mypy custom_components/ikea_bilresa
+git diff --check
+```
+
+Python 511 passed (492 existing + 19 new, 83% overall with branches), Node
+47 passed. JSON, compile, preview, Ruff 0.17.8, diff check and both scoped
+mypy checks passed. Full mypy 2.5.0 with HA 2026.9.4 has the same two errors
+on untouched v0.6.1 and this tree, in `device_link.py:256` and
+`legacy_triggers.py:68`. No unrelated typing changes. Linux CI, hassfest and
+HACS checks were not run in this local Windows session.
+
+Control run in an archive of v0.6.1 with only the new test file copied in,
+`python -m pytest -q -p no:cacheprovider -p bilresa_windows_local --tb=short tests/test_wheel_dimming.py`:
+16 failed, 3 passed. Reproduced upward service levels 136,166,151
+(fixed 136,166), a group echo causing 159,75 (fixed 159,174), and downward
+97,195 (fixed 97,82). These are synthetic inputs. The existing two public
+hardware captures replayed with 37 and 54 notches ending at 3 and 255.
+The local runtime and review diffs were applied, compared and reversed
+on a clean v0.6.1 copy with `git apply --check`, `git apply`,
+`git apply --reverse --check` and `git apply --reverse`.
+
+**Next action** — Follow
+`docs/HARDWARE_TEST.md` B, C, E and G with a synchronized, redacted raw
+Switch, HA action and service trace during a physical reversal on a light
+group. No local replay proves the cause on a particular installation.
+
 **Current snapshot — reviewed 2026-10-24**
 
 - **Latest stable release:** [`v0.6.1`](https://github.com/Vituhlos/ha-ikea-bilresa/releases/tag/v0.6.1), 2026-10-24: 0.6.0 plus the fix that makes the panel follow each user's language (PR #10). Before that, [`v0.6.0`](https://github.com/Vituhlos/ha-ikea-bilresa/releases/tag/v0.6.0), 2026-10-18.

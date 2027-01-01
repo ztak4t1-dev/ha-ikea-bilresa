@@ -17,7 +17,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
-from .binding import LightBinding
+from .binding import LightBinding, ValueOutput
 from .channel_controls import DEFAULT_SETTINGS, WheelSettings
 from .const import (
     ATTR_SWITCH_CURRENT_POSITION,
@@ -229,11 +229,15 @@ class BilresaCoordinator:
         editing a binding never needs a full reload / reconnect.
         """
         self._detach_bindings()
+        outputs: dict[str, ValueOutput] = {}
         for subentry in entry.subentries.values():
             if subentry.subentry_type != SUBENTRY_BINDING:
                 continue
             binding = LightBinding(
-                self.hass, dict(subentry.data), trace=self.rotation_trace
+                self.hass,
+                dict(subentry.data),
+                trace=self.rotation_trace,
+                outputs=outputs,
             )
             self._binding_unsubs.append(binding.async_attach())
             key = binding.binding_key
@@ -341,6 +345,9 @@ class BilresaCoordinator:
         if decoded is None:
             self._ignored_counts["undecodable_switch_event"] += 1
             return
+        if not self._engine.accept_rotation(wheel, decoded, data.get("event_number")):
+            self._ignored_counts["stale_rotation"] += 1
+            return
         # Internal gesture metadata lets bindings distinguish trailing updates
         # from a deliberate new rotation and lets fast button bindings react to
         # ShortRelease. It never reaches the public HA event bus.
@@ -416,7 +423,6 @@ class BilresaCoordinator:
             if self._register_wheel(node):
                 added = True
         if added:
-            self._engine.reset()
             async_dispatcher_send(self.hass, SIGNAL_WHEELS_UPDATED)
 
     @callback
@@ -432,6 +438,8 @@ class BilresaCoordinator:
         existing = self.wheels.get(wheel.node_id)
         if existing == wheel:
             return False
+        if existing is not None and existing.endpoints != wheel.endpoints:
+            self._engine.reset(wheel.node_id)
         self.wheels[wheel.node_id] = wheel
         if existing is not None:
             _LOGGER.info("Updated BILRESA wheel metadata for node %s", wheel.node_id)
@@ -450,6 +458,7 @@ class BilresaCoordinator:
         node_id = data if isinstance(data, int) else (data or {}).get("node_id")
         if node_id in self.wheels:
             wheel = self.wheels.pop(node_id)
+            self._engine.reset(node_id)
             if self._device_links is not None:
                 self._device_links.forget(node_id)
             _LOGGER.info("BILRESA wheel removed: node %s '%s'", node_id, wheel.name)

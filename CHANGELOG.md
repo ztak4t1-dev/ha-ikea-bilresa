@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+### Fixed / Opraveno
+
+- Wheel dimming ignores repeated and out-of-order numbered rotation events.
+  Wheels controlling the same light share the latest brightness target.
+  A late group report or an older queued value can no longer undo a newer
+  step during scrolling. A power action clears unsent dimming commands.
+- Stmívání kolečkem ignoruje opakované a opožděné očíslované události otáčení.
+  Kolečka ovládající stejné světlo sdílejí cílovou úroveň jasu. Opožděná
+  hlášení skupiny ani starší příkazy ve frontě už během otáčení nevracejí
+  jas zpět. Zapnutí či vypnutí zruší neodeslané příkazy pro změnu jasu.
+
 ## [0.6.1] - 2026-10-24
 
 A fix release on top of 0.6.0. The redesigned panel that was published as

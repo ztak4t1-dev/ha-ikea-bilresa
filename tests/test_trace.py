@@ -126,7 +126,7 @@ def test_a_recognized_echo_is_recorded_as_kept(monkeypatch) -> None:
     kept = [row for row in trace.dump() if row["kind"] == "echo_ignored"]
     assert len(kept) == 1
     assert kept[0]["reported"] == 247
-    assert binding._tracked == 247.35
+    assert binding._output.tracked == 247.35
 
 
 def test_an_arriving_action_is_recorded_before_any_filter(monkeypatch) -> None:

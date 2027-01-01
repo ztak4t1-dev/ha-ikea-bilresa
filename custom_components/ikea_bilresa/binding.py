@@ -16,9 +16,12 @@ setting feels consistent across every kind of target.
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 import logging
 import time
 from typing import Any
@@ -86,6 +89,7 @@ from .const import (
     HOLD_NONE,
     HOLD_RAMP,
     HOLD_TOGGLE,
+    MODE_BRIGHTNESS,
     MODE_COLOR,
     MODE_COLOR_TEMP,
     MODE_COVER,
@@ -174,6 +178,9 @@ _SHORT_RELEASE = SWITCH_EVENT_NAMES[EVT_SHORT_RELEASE]
 # target every ~110 ms - is halved. Not derived from a device datasheet: it is
 # a conservative default, and the honest limit of any one device is unknown.
 _MIN_COMMAND_INTERVAL = 0.18
+# Let short fades finish, but keep sustained rotation at 5 Hz or faster
+# when the light service keeps up.
+_MAX_FADE_INTERVAL = 0.2
 
 # Hold-to-ramp: how often and by how much to step while the button is held.
 _RAMP_INTERVAL = timedelta(seconds=0.2)
@@ -193,6 +200,49 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+@dataclass(slots=True)
+class ValueOutput:
+    """One absolute target and at most one unsent value per output."""
+
+    owner: LightBinding | None = None
+    tracked: float | None = None
+    last: float = 0.0
+    reported: float | None = None
+    commanded: deque[tuple[float, float]] = field(
+        default_factory=lambda: deque(maxlen=_COMMAND_HISTORY)
+    )
+    authoritative_until: float = 0.0
+    ready_at: float = 0.0
+    sent: int | None = None
+    pending: Callable[[], None] | None = None
+    cancel: Callable[[], None] | None = None
+    task: asyncio.Task[None] | None = None
+
+    def clear_pending(self) -> None:
+        if self.cancel is not None:
+            self.cancel()
+            self.cancel = None
+        self.pending = None
+
+    def flush(self) -> None:
+        self.cancel = None
+        if self.task is not None and not self.task.done():
+            return
+        if self.pending is not None:
+            send, self.pending = self.pending, None
+            send()
+
+    def finished(self, task: asyncio.Task[None]) -> None:
+        if self.task is task:
+            self.task = None
+            if self.cancel is None:
+                self.flush()
+
+    def track(self, task: asyncio.Task[None]) -> None:
+        self.task = task
+        task.add_done_callback(self.finished)
+
+
 class LightBinding:
     """Runtime for one GUI-configured wheel channel or button endpoint."""
 
@@ -201,6 +251,7 @@ class LightBinding:
         hass: HomeAssistant,
         data: dict[str, Any],
         trace: RotationTrace | None = None,
+        outputs: dict[str, ValueOutput] | None = None,
     ) -> None:
         self.hass = hass
         # Optional so a binding constructed without a coordinator - in tests,
@@ -262,30 +313,23 @@ class LightBinding:
         self._ramp_active = False
         self._ramp_unsub: Callable[[], None] | None = None
         self._ramp_watchdog_unsub: Callable[[], None] | None = None
-        self._tracked: float | None = None
-        self._command_authoritative_until = 0.0
+        self._wheel_brightness = (
+            self._channel is not None and self._mode == MODE_BRIGHTNESS
+        )
+        self._output = ValueOutput()
+        self._power_generation = 0
+        if self._wheel_brightness and outputs is not None:
+            # Only absolute brightness belongs to the light. Gesture state,
+            # velocity, button policy and step size belong to the controller.
+            self._output = outputs.setdefault(self._target, self._output)
         self._last_direction: str | None = None
         self._saturation = 100.0
-        self._last = 0.0
         self._scroll_gesture = 0
         self._active_scrolls: dict[int | None, float] = {}
         self._last_scroll_seen: float | None = None
-        # Where the target last said it was. One end of the path it is on.
-        self._last_reported: float | None = None
         # Outgoing-command rate limiting. An instance attribute so a test can
         # disable it without patching the module.
         self._min_command_interval = _MIN_COMMAND_INTERVAL
-        # None rather than 0.0: a monotonic clock starting at zero would make
-        # the very first command look like it followed one, and delaying that
-        # one is the opposite of what this is for.
-        self._last_command_at: float | None = None
-        self._pending_command: (
-            tuple[str, str, dict[str, Any], dict[str, Any]] | None
-        ) = None
-        self._pending_unsub: Callable[[], None] | None = None
-        # Recently calculated targets with the range they were derived from,
-        # so a later absolute state report can be recognized as our own echo.
-        self._commanded: deque[tuple[float, float]] = deque(maxlen=_COMMAND_HISTORY)
         self._button_scroll_boundary: int | None = None
         self._suppress_scroll_through = -1
         self._suppress_scroll_until = 0.0
@@ -400,7 +444,10 @@ class LightBinding:
         @callback
         def unsubscribe() -> None:
             self._stop_ramp(change_direction=False)
-            self._cancel_pending_command()
+            self._power_generation += 1
+            if self._output.owner is None or self._output.owner is self:
+                self._output.clear_pending()
+                self._output.owner = None
             self._fast_press_started = None
             self._reset_latency_trace()
             if trace_state_unsub is not None:
@@ -480,14 +527,15 @@ class LightBinding:
     @callback
     def _handle_connection_change(self) -> None:
         """Stop safety-critical timers whenever Matter connectivity changes."""
+        self._power_generation += 1
         self._fast_press_started = None
         self._reset_latency_trace()
         self._forget_target("matter_connection_change")
         # Across a reconnect nothing is known about where the target got to.
-        self._commanded.clear()
-        self._last_reported = None
-        self._cancel_pending_command()
-        self._command_authoritative_until = 0.0
+        self._output.commanded.clear()
+        self._output.reported = None
+        self._output.clear_pending()
+        self._output.authoritative_until = 0.0
         self._last_direction = None
         self._active_scrolls.clear()
         self._last_scroll_seen = None
@@ -503,6 +551,14 @@ class LightBinding:
         if self._click_target == self._target:
             self._handle_latency_target_state_change(event)
         new_state = event.data.get("new_state")
+        unavailable = new_state is None or new_state.state in _UNAVAILABLE
+        if unavailable:
+            self._power_generation += 1
+            self._stop_ramp(change_direction=False)
+        if self._output.owner is not None and self._output.owner is not self:
+            # Other bindings for this light get the same HA notification.
+            # Their idle gesture windows must not invalidate the active one.
+            return
         # An input row: a replay needs the target's own reports, with their
         # timing, to reproduce what the binding was reacting to.
         if self._trace.enabled:
@@ -512,22 +568,20 @@ class LightBinding:
                 state=None if new_state is None else new_state.state,
                 value=None if new_state is None else self._observed_value(new_state),
             )
-        if new_state is None or new_state.state in _UNAVAILABLE:
+        if unavailable:
             self._forget_target("target_unavailable")
             # An unavailable target is not travelling anywhere we can describe,
             # and a queued command for it would fail on arrival.
-            self._commanded.clear()
-            self._last_reported = None
-            self._cancel_pending_command()
-            self._command_authoritative_until = 0.0
-            self._stop_ramp(change_direction=False)
+            self._output.commanded.clear()
+            self._output.reported = None
+            self._output.clear_pending()
+            self._output.authoritative_until = 0.0
             return
         # Matter may batch one continuous scroll for several seconds while the
         # target reports older absolute values between decoded deltas. Keep the
         # newest calculated target authoritative for as long as that scroll is
         # under way; otherwise a delayed zero-transition echo erases confirmed
-        # notches. A report that is not one of our own recent values is a real
-        # third-party change and still rebases immediately, even mid-scroll.
+        # notches. Single lights still rebase on an off-trajectory report.
         now = time.monotonic()
         self._active_scrolls = {
             endpoint_id: last_seen
@@ -535,12 +589,21 @@ class LightBinding:
             if now - last_seen < _ACTIVE_SCROLL_TIMEOUT
         }
         observed = self._observed_value(new_state)
-        own_echo = self._is_own_echo(new_state)
+        # A Home Assistant light group reports aggregates of its members.
+        # During a fade they can lie outside the commanded trajectory.
+        members = (getattr(new_state, "attributes", None) or {}).get(ATTR_ENTITY_ID)
+        group = self._wheel_brightness and isinstance(members, (list, tuple))
+        if group and getattr(getattr(new_state, "context", None), "user_id", None):
+            self._forget_target("user_group_change", observed)
+            return
+        own_echo = group or self._is_own_echo(new_state)
         # Recorded after the decision, so the next report is judged against
         # where the target has actually got to.
         if observed is not None:
-            self._last_reported = observed
-        if self._scroll_authoritative(now):
+            self._output.reported = observed
+        if self._scroll_authoritative(now) or (
+            self._wheel_brightness and self._output.pending is not None
+        ):
             if not own_echo:
                 self._forget_target("unrecognized_value_during_scroll", observed)
             else:
@@ -550,13 +613,15 @@ class LightBinding:
                     channel=self._channel,
                     endpoint=self._endpoint_id,
                     reported=observed,
-                    tracked=None if self._tracked is None else round(self._tracked, 2),
+                    tracked=None
+                    if self._output.tracked is None
+                    else round(self._output.tracked, 2),
                 )
             return
         # Outside a scroll, ignore only state echoes covered by the configured
         # service transition. A later external update invalidates the desired
         # value so the next gesture reads reality again.
-        if now >= self._command_authoritative_until:
+        if now >= self._output.authoritative_until:
             self._forget_target("outside_scroll_authority", observed)
 
     def _scroll_authoritative(self, now: float) -> bool:
@@ -584,17 +649,15 @@ class LightBinding:
         gave it, so anything along that path — widened by the mode's own
         quantization — is us. A report off that path is a third-party change.
 
-        Deliberately unaddressed: a light *group* reports the average of its
-        members, so no path we describe can contain it. See the group caveat in
-        PROJECT_STATUS.
+        The caller handles light groups separately during active rotation.
         """
         observed = self._observed_value(state)
-        if observed is None or not self._commanded:
+        if observed is None or not self._output.commanded:
             return True
-        values = [value for value, _span in self._commanded]
-        if self._last_reported is not None:
-            values.append(self._last_reported)
-        span = max(span for _value, span in self._commanded)
+        values = [value for value, _span in self._output.commanded]
+        if self._output.reported is not None:
+            values.append(self._output.reported)
+        span = max(span for _value, span in self._output.commanded)
         tolerance = span * _ECHO_MATCH_FRACTION
         if self._mode == MODE_COLOR:
             # Hue wraps, so "between two values" has no meaning; proximity to
@@ -632,8 +695,8 @@ class LightBinding:
     @callback
     def _set_target(self, value: float, span: float) -> None:
         """Record the newest calculated target and the range it came from."""
-        self._tracked = value
-        self._commanded.append((value, max(span, 1e-9)))
+        self._output.tracked = value
+        self._output.commanded.append((value, max(span, 1e-9)))
 
     @callback
     def _forget_target(self, reason: str = "unspecified", reported: Any = None) -> None:
@@ -643,18 +706,24 @@ class LightBinding:
         them here, and the reason plus the value that triggered it is what
         turns "steps went missing" into a specific defect.
         """
-        if self._tracked is not None:
+        if self._output.tracked is not None:
             self._trace.record(
                 "forget",
                 node_id=self._node_id,
                 channel=self._channel,
                 endpoint=self._endpoint_id,
                 reason=reason,
-                had_tracked=round(self._tracked, 2),
+                had_tracked=round(self._output.tracked, 2),
                 reported=reported,
-                recent_commands=[round(value, 2) for value, _span in self._commanded],
+                recent_commands=[
+                    round(value, 2) for value, _span in self._output.commanded
+                ],
             )
-        self._tracked = None
+        self._output.tracked = None
+        if self._wheel_brightness:
+            self._output.sent = None
+            self._output.clear_pending()
+            self._output.ready_at = 0.0
         # The command history is deliberately kept. It describes where the
         # target is still travelling to, and that stays true after we give up
         # our calculated value — clearing it made the very next report look
@@ -964,7 +1033,9 @@ class LightBinding:
             from_source=self._trace_source,
             from_value=None if self._trace_from is None else round(self._trace_from, 2),
             state_value=None if observed is None else round(observed, 2),
-            target=None if self._tracked is None else round(self._tracked, 2),
+            target=None
+            if self._output.tracked is None
+            else round(self._output.tracked, 2),
             dispatched=changed,
         )
         return changed
@@ -1069,14 +1140,18 @@ class LightBinding:
     def _resync(self, current: float | None, fallback: float) -> float:
         """Return the tracked target, resyncing from reality when idle."""
         now = time.monotonic()
-        recent = self._tracked is not None and (now - self._last) < _RESYNC_AFTER
-        self._last = now
-        if recent and self._tracked is not None:
+        recent = (
+            self._output.tracked is not None
+            and (now - self._output.last) < _RESYNC_AFTER
+        )
+        self._output.last = now
+        if recent and self._output.tracked is not None:
             # Recorded for the trace: which of these two branches ran is the
             # single most useful fact when a scroll loses steps.
             self._trace_source = "tracked"
-            self._trace_from = self._tracked
-            return self._tracked
+            self._trace_from = self._output.tracked
+            return self._output.tracked
+        self._output.sent = None
         value = current if current is not None else fallback
         self._trace_source = "state" if current is not None else "fallback"
         self._trace_from = value
@@ -1085,8 +1160,8 @@ class LightBinding:
             # path any report during this gesture will be travelling along.
             # Without it, the first report from a slow target — a cover motor
             # that has barely set off — looks like it came from nowhere.
-            self._last_reported = current
-        self._tracked = value
+            self._output.reported = current
+        self._output.tracked = value
         return value
 
     @staticmethod
@@ -1129,14 +1204,15 @@ class LightBinding:
         state = self._available_state(self._target)
         if state is None:
             return False
+        self._output.owner = self
         state_on = state.state == "on"
         current = state.attributes.get(ATTR_BRIGHTNESS) if state_on else 0
         tracked = self._resync(current, 0)
-        if not state_on and tracked <= 0 and not up:
+        if tracked <= 0 and not up and (not state_on or self._min_units <= 0):
             self._report_activity("skipped", reason="light_already_off")
             return False  # don't switch a light on by scrolling down
 
-        if not state_on and up:
+        if not state_on and tracked <= 0 and up:
             first_step = self._brightness_step(0, 1, True)
             start = max(self._min_units, first_step)
             target = self._brightness_step(start, max(0, notches - 1), True)
@@ -1454,56 +1530,42 @@ class LightBinding:
         sending only the newest reaches the same place. So the first command of
         a burst goes immediately — the eager response is the point of this
         integration — and further ones inside the interval replace a pending
-        send rather than adding to it. A pending send always fires, so the last
-        target of a gesture can never be the one that gets dropped.
+        send rather than adding to it. The timer and service completion
+        together release the latest value unless a newer action cancels it.
         """
         if self._available_state(self._target) is None:
             self._report_activity("skipped", result=result, reason="target_unavailable")
             return
+        output = self._output
         now = time.monotonic()
-        elapsed = (
-            float("inf")
-            if self._last_command_at is None
-            else now - self._last_command_at
+        remaining = max(0.0, output.ready_at - now)
+        busy = output.task is not None and not output.task.done()
+        send = partial(
+            self._dispatch_call, domain, service, data, result, self._active_action
         )
-        if self._min_command_interval > 0 and elapsed < self._min_command_interval:
-            # Replace whatever was queued: an older absolute value has no
-            # value of its own once a newer one exists.
-            self._pending_command = (domain, service, data, result)
+        if remaining or busy:
+            output.pending = send
             self._trace.record(
                 "coalesced",
                 binding=self.trace_key,
                 domain=domain,
                 service=service,
-                waited=round(self._min_command_interval - elapsed, 3),
+                waited=round(remaining, 3),
             )
-            if self._pending_unsub is None:
-                self._pending_unsub = async_call_later(
-                    self.hass,
-                    self._min_command_interval - elapsed,
-                    self._flush_pending_command,
-                )
-            return
-        self._last_command_at = now
-        self._dispatch_call(domain, service, data, result)
+            if remaining and output.cancel is None:
 
-    @callback
-    def _flush_pending_command(self, _now=None) -> None:
-        """Send the newest queued value once the interval has passed."""
-        self._pending_unsub = None
-        pending = self._pending_command
-        self._pending_command = None
-        if pending is None:
-            return
-        self._last_command_at = time.monotonic()
-        self._dispatch_call(*pending)
+                @callback
+                def due(_now) -> None:
+                    if output.cancel is cancel:
+                        output.flush()
 
-    @callback
-    def _cancel_pending_command(self) -> None:
-        if self._pending_unsub is not None:
-            self._pending_unsub()
-            self._pending_unsub = None
-        self._pending_command = None
+                cancel = async_call_later(self.hass, remaining, due)
+                output.cancel = cancel
+            return
+        # An overdue timer can still be waiting behind newer input on the HA
+        # loop. It must never restore its older absolute target afterwards.
+        output.clear_pending()
+        send()
 
     @callback
     def _dispatch_call(
@@ -1512,18 +1574,42 @@ class LightBinding:
         service: str,
         data: dict[str, Any],
         result: dict[str, Any],
+        action: WheelAction | None,
     ) -> None:
+        output = self._output
+        if self._available_state(self._target) is None:
+            self._forget_target("target_unavailable")
+            return
+        if self._wheel_brightness:
+            level = data.get(ATTR_BRIGHTNESS, 0)
+            if level == output.sent:
+                self._report_activity(
+                    "completed", result=result, reason="target_unchanged", action=action
+                )
+                return
+            output.sent = level
+            self._trace.record(
+                "brightness_dispatch",
+                binding=self.trace_key,
+                brightness=level,
+                transition=data.get(ATTR_TRANSITION),
+                service=service,
+            )
         transition = _as_float(data.get(ATTR_TRANSITION)) or 0.0
-        self._command_authoritative_until = (
-            time.monotonic() + transition + _STATE_ECHO_MARGIN
-        )
+        now = time.monotonic()
+        # Give a short fade its full interval without stretching a continuous
+        # scroll to the length of a long, user-configured transition.
+        interval = self._min_command_interval
+        if self._wheel_brightness and interval:
+            interval = max(interval, min(transition, _MAX_FADE_INTERVAL))
+        output.ready_at = now + interval
+        output.authoritative_until = now + transition + _STATE_ECHO_MARGIN
         payload = {ATTR_ENTITY_ID: self._target, **data}
-        action = self._active_action
         self._report_activity("pending", result=result, action=action)
         service_call = self.hass.services.async_call(
-            domain, service, payload, blocking=False
+            domain, service, payload, blocking=self._wheel_brightness
         )
-        self.hass.async_create_task(
+        task = self.hass.async_create_task(
             self._async_dispatch_service(
                 domain,
                 service,
@@ -1532,6 +1618,8 @@ class LightBinding:
                 action=action,
             )
         )
+        if self._wheel_brightness:
+            output.track(task)
 
     @callback
     def _call_entity(
@@ -1549,10 +1637,29 @@ class LightBinding:
             self._log_latency_stage("service_dispatch")
         action = self._active_action
         self._report_activity("pending", result=result, action=action)
-        service_call = self.hass.services.async_call(
-            domain, service, {ATTR_ENTITY_ID: entity_id}, blocking=False
-        )
-        self.hass.async_create_task(
+        same_light = self._wheel_brightness and entity_id == self._target
+        previous = self._output.task if same_light else None
+        if same_light:
+            self._forget_target("power_action")
+        payload = {ATTR_ENTITY_ID: entity_id}
+        if previous is not None and not previous.done():
+            # A toggle is an edge, never a replaceable absolute value.
+            generation = self._power_generation
+
+            async def after_brightness() -> None:
+                await previous
+                if self._power_generation != generation:
+                    raise asyncio.CancelledError
+                await self.hass.services.async_call(
+                    domain, service, payload, blocking=True
+                )
+
+            service_call: Awaitable[Any] = after_brightness()
+        else:
+            service_call = self.hass.services.async_call(
+                domain, service, payload, blocking=same_light
+            )
+        task = self.hass.async_create_task(
             self._async_dispatch_service(
                 domain,
                 service,
@@ -1561,6 +1668,8 @@ class LightBinding:
                 action=action,
             )
         )
+        if same_light:
+            self._output.track(task)
         return True
 
     async def _async_dispatch_service(
@@ -1574,13 +1683,17 @@ class LightBinding:
     ) -> None:
         """Report whether Home Assistant accepted this exact service action.
 
-        ``blocking=False`` preserves the tuned dispatch latency. ``accepted``
-        means Home Assistant validated and scheduled the service call; it is not
-        a claim that the target device physically changed.
+        Wheel brightness awaits the HA service in a background task to keep
+        input non-blocking and serialize writes. Even then, acceptance does
+        not prove that a physical fade completed.
         """
         try:
             await service_call
         except Exception as err:
+            if self._wheel_brightness and domain == "light":
+                self._output.sent = None
+                if self._output.pending is None:
+                    self._forget_target("service_failed")
             _LOGGER.warning(
                 "BILRESA service dispatch failed: %s.%s (%s)",
                 domain,
