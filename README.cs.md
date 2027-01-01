@@ -1,6 +1,8 @@
 # IKEA BILRESA pro Home Assistant
 
-> **Experimentální oprava kolečka · 0.6.1+wheel.1**
+> **Experimentální oprava kolečka · 0.6.1+wheel.2**
+> Jas se začne měnit ihned a při jednom cvaknutí přechod trvá až 0,18 s.
+> Pro okamžité změny nastavte dobu přechodu na nulu.
 > Tato větev projektu [Vituhlos/ha-ikea-bilresa](https://github.com/Vituhlos/ha-ikea-bilresa)
 > zachovává původní doménu integrace i nastavení. Ověřuje změny pořadí
 > událostí při otáčení a řízení jasu společného světla. Před změnou zdroje

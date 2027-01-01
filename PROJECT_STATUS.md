@@ -1,5 +1,30 @@
 # Project status and agent handoff
 
+## Short fades for wheel brightness (2027-01-01)
+
+**Implemented, static and unit checks below. Hardware validation pending.**
+Experimental fork build `0.6.1+wheel.2` follows `814f75e`. In `binding.py`
+only brightness rotations get a minimum fade of one command interval
+(180 ms), capped at the configured time. Larger batches keep longer fades.
+The first command still goes out immediately. A zero setting disables
+fades. Other modes, power actions and hold ticks keep their previous timing.
+Updated the manifest, EN/CS panel and config help, READMEs and changelog.
+No schema, step size, send interval or service count changes.
+
+Ran the same checks listed under the v0.6.1 backport below, including the
+same Windows stand-ins. Python 518 passed (83% with branches), Node 47
+passed. JSON, compile, preview, Ruff, scoped mypy and diff checks passed.
+Full mypy with HA installed retains the two baseline errors below.
+Before applying the new logic,
+`python -m pytest -q -p no:cacheprovider -p bilresa_windows_local --tb=short tests/test_wheel_dimming.py -k "leading_edge or coalesced_single"`
+gave five failures and two passes. All seven now pass as part of the suite.
+A synthetic ten-notch replay with 100 ms spacing and a timer-first tie at
+900 ms gave the same seven absolute levels in both builds. With a configured
+0.2 s transition, each single-step dispatch now requests 0.18 s instead of 0.
+
+**Next action** — Compare slow turns and fast reversals on a physical light
+group. Individual targets can quantize, ignore or interrupt a requested fade.
+
 ## Local wheel dimming backport on v0.6.1 (2027-01-01)
 
 **Implemented, Static (exceptions below), Unit (local, Windows stand-ins).

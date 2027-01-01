@@ -1,6 +1,8 @@
 # IKEA BILRESA for Home Assistant
 
-> **Experimental wheel fix · 0.6.1+wheel.1**
+> **Experimental wheel fix · 0.6.1+wheel.2**
+> Brightness starts changing immediately and fades for up to 0.18 s on
+> single notches. Set the transition to zero for instant changes.
 > This fork of [Vituhlos/ha-ikea-bilresa](https://github.com/Vituhlos/ha-ikea-bilresa)
 > keeps the original integration domain and settings. It tests changes to
 > rotary event ordering and shared light brightness. Back up Home Assistant

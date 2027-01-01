@@ -1183,21 +1183,22 @@ class LightBinding:
     def _smoothing_transition(self, notches: int) -> float:
         """Return the service transition for one batch of decoded notches.
 
-        A single notch is never smoothed. The eager first notch of a gesture
-        is the whole point of the RC.5 optimization, and hold-to-ramp steps
-        one notch at a time, so both stay immediate however this is
-        configured. Larger batches are the firmware bundling a fast rotation
-        into one jump; they are spread proportionally to their size, up to
-        the configured transition. Zero disables smoothing entirely.
-
-        The configured value is used as given. A transition longer than the
-        roughly 0.5-second spacing between batches will be interrupted by the
-        next batch, which is a real effect the owner can hear out during the
-        Hardware A/B rather than something to clamp away silently.
+        Start the first command immediately. For wheel brightness, let the
+        light fade between writes even when several single notches coalesce.
+        Hold ticks and other modes keep the original batch-only smoothing.
         """
-        if notches <= 1 or self._transition <= 0:
+        if self._transition <= 0:
             return 0.0
-        return self._transition * min(1.0, notches / _SMOOTHING_FULL_BATCH)
+        fade = 0.0
+        if notches > 1:
+            fade = self._transition * min(1.0, notches / _SMOOTHING_FULL_BATCH)
+        if (
+            self._wheel_brightness
+            and self._active_action is not None
+            and self._active_action.type == ACTION_ROTATE
+        ):
+            return max(fade, min(self._transition, self._min_command_interval))
+        return fade
 
     @callback
     def _rotate_brightness(self, notches: int, up: bool) -> bool:

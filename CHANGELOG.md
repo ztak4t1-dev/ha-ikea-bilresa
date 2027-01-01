@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ### Fixed / Opraveno
 
+- Wheel brightness now starts a short fade on the first notch and on
+  coalesced small steps. The step size and send rate are unchanged.
+- Při změně jasu kolečkem se krátký přechod použije už od prvního cvaknutí
+  i při sloučení malých kroků. Velikost kroku a četnost příkazů se nemění.
 - Wheel dimming ignores repeated and out-of-order numbered rotation events.
   Wheels controlling the same light share the latest brightness target.
   A late group report or an older queued value can no longer undo a newer

@@ -1025,8 +1025,8 @@ def _dispatched_transition(binding) -> float:
     return binding.hass.services.async_call.call_args.args[2]["transition"]
 
 
-def test_a_single_notch_is_never_smoothed(monkeypatch) -> None:
-    """The eager first notch must stay immediate at any configured value."""
+def test_a_single_step_outside_rotation_is_not_smoothed(monkeypatch) -> None:
+    """The fade floor belongs only to a wheel brightness rotation."""
     binding = _smoothing_binding(monkeypatch)
 
     binding._rotate_brightness(1, up=True)

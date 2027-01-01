@@ -191,8 +191,9 @@ STRINGS: dict[str, dict[str, str]] = {
             "Turning faster moves the target further per notch. 0 % switches it off."
         ),
         "field_transition_help": (
-            "Fast rotation arrives in batches of notches. A larger batch is "
-            "spread over up to this long; 0 s turns smoothing off."
+            "Wheel brightness fades even for one notch, for 0.18 s or this "
+            "limit if shorter. Larger batches can use the full setting. "
+            "Set 0 for instant changes."
         ),
         "target_empty_is_rotation": "Leave empty to use the rotation target.",
         "scene_add": "Add a scene",
@@ -611,8 +612,9 @@ STRINGS: dict[str, dict[str, str]] = {
             "0 % znamená vypnuto."
         ),
         "field_transition_help": (
-            "Rychlé otáčení přichází po dávkách cvaknutí. Větší dávka se "
-            "rozloží nejvýše na tuto dobu; 0 s vyhlazení vypne."
+            "Jas se při otáčení kolečkem mění plynule i o jeden krok po dobu "
+            "0,18 s nebo kratší dobu podle nastavení. Větší dávky mohou "
+            "využít celou nastavenou dobu. Pro okamžité změny nastavte 0."
         ),
         "target_empty_is_rotation": (
             "Když pole necháte prázdné, použije se cíl otáčení."

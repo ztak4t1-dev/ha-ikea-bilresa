@@ -282,6 +282,45 @@ async def test_continuous_scroll_leads_and_flushes_during_input(rig):
     assert not rig.timers
 
 
+@pytest.mark.parametrize(
+    ("configured", "notches", "expected"),
+    [(0, 1, 0), (0.1, 1, 0.1), (0.2, 1, 0.18), (0.2, 3, 0.18), (0.2, 14, 0.2)],
+)
+async def test_wheel_brightness_fades_from_the_leading_edge(
+    rig, configured, notches, expected
+):
+    binding = rig.coordinator._bindings[1, "channel", 1]
+    binding._transition = configured
+    rig.send(1, 1, 6, notches)
+    await rig.drain()
+    assert rig.fades == [expected]
+    assert rig.calls[0][1] == round(128 + notches * 7.65)
+    rig.clock.now = 0.4
+    rig.send(2, 2, 6, notches)
+    await rig.drain()
+    assert rig.fades == [expected, expected]
+    assert rig.calls[-1][1] == 128
+
+
+@pytest.mark.parametrize(("ep", "final"), [(1, 205), (2, 51)])
+async def test_coalesced_single_notches_fade_without_extra_calls(rig, ep, final):
+    for index in range(10):
+        rig.clock.now = index * 0.1
+        rig.flush()
+        await rig.drain()
+        rig.send(index + 1, ep, 6, 1)
+        await rig.drain()
+        if index == 0:
+            assert len(rig.calls) == 1
+    rig.clock.now = 1.2
+    rig.flush()
+    await rig.drain()
+    assert rig.calls[-1][1] == final
+    assert rig.fades == [0.18] * len(rig.calls)
+    assert 1 < len(rig.calls) < 10
+    assert not rig.timers
+
+
 async def test_fade_has_time_to_finish_and_a_reversal_can_cancel_a_pending_value(rig):
     rig.send(1, 1, 6, 14)
     await rig.drain()
